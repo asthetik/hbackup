@@ -2,10 +2,11 @@ use crate::file_util;
 use crate::item::{execute_item_async, get_item, get_items};
 use anyhow::{Result, bail};
 use clap::ValueEnum;
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Semaphore;
 
 /// Represents a single backup job with a unique id, source, target, and optional compression.
@@ -171,18 +172,48 @@ async fn run_job_with_permits(job: &Job, permits: &Arc<Semaphore>) -> Result<()>
         }
         let job = job.clone();
         let items = tokio::task::spawn_blocking(move || get_items(job)).await??;
-        let mut tasks = stream::iter(items.into_iter().map(|item| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let tasks = stream::iter(items.into_iter().map(|item| {
             let permits = permits.clone();
-            async move { execute_item_async(item, permits).await }
+            let stop = stop.clone();
+            async move {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                execute_item_async(item, permits).await
+            }
         }))
         .buffer_unordered(COPY_CONCURRENCY);
-        while let Some(res) = tasks.next().await {
-            res?;
-        }
+        drain_items(tasks, &stop).await?;
     } else if let Some(item) = get_item(job.clone())? {
         execute_item_async(item, permits.clone()).await?;
     }
     Ok(())
+}
+
+/// Drains every item result, returning the first error once the stream is
+/// exhausted.
+///
+/// The first error sets `stop` so items that have not started yet skip their
+/// work, while items already in flight are still awaited. Returning early
+/// instead would drop those in-flight futures and release their semaphore
+/// permits while the copies they started in `spawn_blocking` keep running,
+/// letting live copies exceed [`COPY_CONCURRENCY`].
+async fn drain_items<S>(mut tasks: S, stop: &AtomicBool) -> Result<()>
+where
+    S: Stream<Item = Result<()>> + Unpin,
+{
+    let mut first_err: Option<anyhow::Error> = None;
+    while let Some(res) = tasks.next().await {
+        if let Err(e) = res {
+            stop.store(true, Ordering::Relaxed);
+            first_err.get_or_insert(e);
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Runs multiple backup jobs concurrently.
@@ -190,7 +221,11 @@ async fn run_job_with_permits(job: &Job, permits: &Arc<Semaphore>) -> Result<()>
 /// Each job runs in its own task; individual failures are reported to stderr
 /// and never stop the remaining jobs. Returns Err if any job failed so the
 /// process can exit non-zero. All jobs share one copy-permit pool, so their
-/// combined concurrency stays within [`COPY_CONCURRENCY`].
+/// combined concurrency stays within [`COPY_CONCURRENCY`] while the returned
+/// future is driven to completion; dropping it aborts the job tasks, and
+/// copies already handed to the blocking pool cannot be cancelled. A failed
+/// job still awaits the copies already in flight before its error is
+/// returned.
 pub async fn run_jobs(jobs: Vec<Job>) -> Result<()> {
     let mut failed_ids: Vec<u32> = vec![];
     let mut aborted_tasks = 0usize;
@@ -284,6 +319,73 @@ mod tests {
         assert!(
             max > 1,
             "expected real copy concurrency, measured {max} — instrumentation broken?"
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_items_keeps_in_flight_items_and_stops_new_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let polled = Arc::new(AtomicUsize::new(0));
+        let skipped = Arc::new(AtomicUsize::new(0));
+        let tasks = stream::iter(0..100usize)
+            .map(|i| {
+                let stop = stop.clone();
+                let polled = polled.clone();
+                let skipped = skipped.clone();
+                async move {
+                    polled.fetch_add(1, Ordering::SeqCst);
+                    if stop.load(Ordering::SeqCst) {
+                        skipped.fetch_add(1, Ordering::SeqCst);
+                        return Ok(());
+                    }
+                    if i == 7 {
+                        return Err(anyhow::anyhow!("first failure"));
+                    }
+                    Ok(())
+                }
+            })
+            .buffer_unordered(8);
+
+        let err = drain_items(tasks, &stop).await.unwrap_err();
+        assert!(err.to_string().contains("first failure"));
+        assert_eq!(
+            polled.load(Ordering::SeqCst),
+            100,
+            "in-flight items must not be dropped when an item fails"
+        );
+        assert!(
+            skipped.load(Ordering::SeqCst) > 0,
+            "items starting after the first error must skip their work"
+        );
+    }
+
+    // The source root's destination is a regular file, so the root item fails
+    // on its first poll (its destination directory cannot be created); every
+    // child item must then be skipped rather than entering the copy path.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn run_job_stops_starting_items_after_the_first_error() {
+        let _serial = file_util::test_hooks::copy_test_lock();
+        file_util::test_hooks::reset_copy_tracking();
+
+        let temp = TempDir::new().unwrap();
+        let src = temp.path().join("mydata");
+        fs::create_dir_all(&src).unwrap();
+        for i in 0..10 {
+            fs::write(src.join(format!("f{i}.txt")), b"data").unwrap();
+        }
+        let target = temp.path().join("dst");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("mydata"), b"occupied").unwrap();
+
+        let job = Job::temp_job(src, target, None, None, None, None);
+        run_job(&job).await.unwrap_err();
+        assert_eq!(
+            file_util::test_hooks::copy_calls(),
+            1,
+            "items after the first error must not start copying"
         );
     }
 

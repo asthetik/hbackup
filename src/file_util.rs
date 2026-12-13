@@ -535,6 +535,7 @@ pub(crate) mod test_hooks {
 
     static CONCURRENT: AtomicUsize = AtomicUsize::new(0);
     static MAX_CONCURRENT: AtomicUsize = AtomicUsize::new(0);
+    static COPY_CALLS: AtomicUsize = AtomicUsize::new(0);
     static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
     /// Serializes unit tests that exercise the copy path so parallel tests
@@ -546,10 +547,16 @@ pub(crate) mod test_hooks {
     pub(crate) fn reset_copy_tracking() {
         CONCURRENT.store(0, Ordering::SeqCst);
         MAX_CONCURRENT.store(0, Ordering::SeqCst);
+        COPY_CALLS.store(0, Ordering::SeqCst);
     }
 
     pub(crate) fn max_concurrent_copies() -> usize {
         MAX_CONCURRENT.load(Ordering::SeqCst)
+    }
+
+    /// Total number of [`copy_async`] calls since the last reset.
+    pub(crate) fn copy_calls() -> usize {
+        COPY_CALLS.load(Ordering::SeqCst)
     }
 
     pub(crate) struct CopyGuard;
@@ -558,6 +565,7 @@ pub(crate) mod test_hooks {
         pub(crate) fn enter() -> Self {
             let now = CONCURRENT.fetch_add(1, Ordering::SeqCst) + 1;
             MAX_CONCURRENT.fetch_max(now, Ordering::SeqCst);
+            COPY_CALLS.fetch_add(1, Ordering::SeqCst);
             CopyGuard
         }
     }
