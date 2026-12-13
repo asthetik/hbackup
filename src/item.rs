@@ -193,10 +193,7 @@ fn needs_update(src: &Path, dest: &Path) -> Result<bool> {
     let s_mod = sm.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let d_mod = dm.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     const TOLERANCE: Duration = Duration::from_secs(1);
-    if s_mod > d_mod + TOLERANCE {
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(s_mod > d_mod + TOLERANCE)
 }
 
 #[cfg(test)]
