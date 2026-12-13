@@ -18,7 +18,7 @@ exclude = [
     "scripts/*",
     "deny.toml",
 ]
-rust-version = "1.88.0"
+rust-version = "1.93.0"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
@@ -30,7 +30,7 @@ flate2 = "1.1"
 tar = "0.4"
 walkdir = "2.5"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
-sevenz-rust2 = { version = "0.20", features = ["compress"] }
+sevenz-rust2 = { version = "0.21", features = ["compress"] }
 zstd = "0.14"
 bzip2 = "0.6"
 xz2 = { version = "0.1", features = ["static"] }
