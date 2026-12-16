@@ -76,7 +76,7 @@ jobs:
           os: ubuntu-latest
           rust: nightly
           target: x86_64-unknown-linux-musl
-          strip: x86_64-linux-musl-strip
+          strip: x86_64-unknown-linux-musl-strip
         - build: stable-x86
           os: ubuntu-latest
           rust: stable
