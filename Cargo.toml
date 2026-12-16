@@ -1,6 +1,6 @@
 [package]
 name = "hbackup"
-version = "0.6.0"
+version = "0.5.7"
 edition = "2024"
 authors = ["asthetik"]
 homepage = "https://github.com/asthetik/hbackup"
@@ -28,7 +28,7 @@ dirs = "7.0"
 toml = "1.1"
 flate2 = "1.1"
 tar = "0.4"
-walkdir = "2.5"
+walkdir = "3.1"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.27", features = ["compress"] }
 zstd = "0.14"

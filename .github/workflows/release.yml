@@ -76,7 +76,7 @@ jobs:
           os: ubuntu-latest
           rust: nightly
           target: x86_64-unknown-linux-musl
-          strip: x86_64-linux-musl-strip
+          strip: x86_64-unknown-linux-musl-strip
         - build: stable-x86
           os: ubuntu-latest
           rust: stable
@@ -107,11 +107,12 @@ jobs:
           rust: nightly
           target: i686-pc-windows-msvc
         - build: macos-intel
-          os: macos-latest
+          # arm64 macos-latest runners are capacity-constrained; use the Intel pool.
+          os: macos-26-intel
           rust: nightly
           target: x86_64-apple-darwin
         - build: macos-darwin
-          os: macos-latest
+          os: macos-26-intel
           rust: nightly
           target: aarch64-apple-darwin
     
@@ -166,7 +167,7 @@ jobs:
         echo "BIN=$bin" >> $GITHUB_ENV
     
     - name: Strip release binary (macos)
-      if: matrix.os == 'macos-latest'
+      if: runner.os == 'macOS'
       shell: bash
       run: strip "$BIN"
 
